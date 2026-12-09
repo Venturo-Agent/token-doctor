@@ -235,6 +235,8 @@ def main(argv=None):
     rx.sort(key=lambda x: -x[0])
     if a.json:
         print(json.dumps(dict(sessions=n, calls=calls, chars_per_token=round(R, 2), startup={k: tk(v / n) for k, v in st.items()},
+              first_median=med([s['first'] for s in ss]), peak_median=med([s['peak'] for s in ss]),
+              reminders_per_session={k: tk(v / n) for k, v in rer.most_common(10)},
               prescriptions=[t for _, t in rx], over_threshold=dict(main=over(mainctx), subagents=over(subctx), threshold=a.threshold)),
               ensure_ascii=False, indent=1)); return
     P = print
