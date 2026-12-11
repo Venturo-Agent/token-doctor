@@ -1,8 +1,8 @@
-# Token Doctor (1 sessions, 1 user messages, 12 model calls)
+# Token Doctor (1 session, 1 user message, 12 model calls)
 
 - First call of a session: median 40,010 tokens, max 40,010
 - Peak context per session: median 260,010 tokens
-- Total input read across calls: 1,800,120 tokens (mostly cache re-reads); output 600
+- Total input across calls (including cache reads): 1,800,120 tokens; output 600
 - Conversion: about 1.95 characters = 1 token (measured from this batch)
 
 ## Top prescriptions

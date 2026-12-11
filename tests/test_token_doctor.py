@@ -2,6 +2,7 @@
 import io, json, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import token_doctor as td
 
@@ -53,5 +54,38 @@ class T(unittest.TestCase):
         self.assertEqual(j['calls'], 12)
         self.assertGreater(j['over_threshold']['main'], 0.4)
         self.assertIn('## 處方', run('--dir', self.d, '--lang', 'zh'))
+
+    def test_demo_reads_only_the_bundled_session(self):
+        with patch.object(td, 'default_dir', side_effect=AssertionError), patch.object(td, 'scan', wraps=td.scan) as scanned:
+            report = json.loads(run('--demo', '--json', '--lang', 'zh'))
+        scanned.assert_called_once_with(td.DEMO)
+        self.assertEqual((report['source'], report['sessions'], report['calls']), ('synthetic-demo', 1, 6))
+        self.assertTrue(any('多讀了 5 次' in tip for tip in report['prescriptions']))
+
+    def test_newer_short_sessions_do_not_hide_an_eligible_one(self):
+        root = Path(self.d)
+        for index in range(4):
+            p = root / f'incomplete-{index}.jsonl'
+            p.write_text('null\n{"invalid":\n')
+            td.os.utime(p, (2000000000, 2000000000))
+        report = json.loads(run('--dir', self.d, '--last', '1', '--json'))
+        self.assertEqual(report['calls'], 12)
+
+    def test_same_session_name_in_two_projects(self):
+        root = Path(self.d) / 'projects'
+        for folder in ('one', 'two'):
+            project = root / folder
+            project.mkdir(parents=True)
+            make_session(project, name='same')
+        with patch.object(td, 'PROJECTS', root):
+            self.assertIn('| Subagents | 20 |', run('--all'))
+
+    def test_even_median(self):
+        root = Path(self.d) / 'even'
+        root.mkdir()
+        for name, size in [('smaller', 20), ('larger', 40)]:
+            make_session(root, name=name, ctx_start=size, ctx_step=0)
+        report = json.loads(run('--dir', str(root), '--json'))
+        self.assertEqual((report['first_median'], report['peak_median']), (40, 40))  # usage adds ten input tokens
 
 if __name__ == '__main__': unittest.main()

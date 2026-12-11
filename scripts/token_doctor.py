@@ -5,15 +5,17 @@ often you run past a context threshold. Prints a ranked list of prescriptions.
 Read-only: it never edits settings, hooks or transcripts. Standard library only."""
 import argparse, collections, json, os, re, sys, time
 from pathlib import Path
+from statistics import median
 
 PROJECTS = Path.home() / '.claude' / 'projects'
+DEMO = Path(__file__).resolve().parents[1] / 'examples' / 'demo' / 'sample.jsonl'
 
 T = {
  'en': dict(
-  title='# Token Doctor ({n} sessions, {h} user messages, {c} model calls)',
+  title='# Token Doctor ({n} session{ns}, {h} user message{hs}, {c} model call{cs})',
   first='- First call of a session: median {a:,} tokens, max {b:,}',
   peak='- Peak context per session: median {a:,} tokens',
-  total='- Total input read across calls: {a:,} tokens (mostly cache re-reads); output {b:,}',
+  total='- Total input across calls (including cache reads): {a:,} tokens; output {b:,}',
   ratio='- Conversion: about {r:.2f} characters = 1 token ({how})',
   ratio_m='measured from this batch', ratio_g='guessed from text; no request snapshot in transcripts',
   rx='## Top prescriptions', rx_none='Nothing stands out. Your setup looks lean.',
@@ -46,7 +48,7 @@ T = {
   title='# Token 醫生診斷（{n} 個視窗，{h} 句人話、{c} 次模型呼叫）',
   first='- 開窗第一次呼叫：中位數 {a:,} token，最大 {b:,}',
   peak='- 視窗最高脈絡：中位數 {a:,} token',
-  total='- 全部呼叫累計讀入 {a:,} token（多數是快取重讀）；輸出 {b:,}',
+  total='- 全部呼叫累計讀入 {a:,} token（含快取讀取），輸出 {b:,}',
   ratio='- 換算：約 {r:.2f} 字元 = 1 token（{how}）',
   ratio_m='由本批開窗實測回推', ratio_g='對話紀錄沒有請求快照，依文字推估',
   rx='## 處方（依浪費量排序）', rx_none='沒有明顯浪費，設定很精簡。',
@@ -93,6 +95,16 @@ def label(t):
 def usage_total(u):
     return u.get('input_tokens', 0) + u.get('cache_creation_input_tokens', 0) + u.get('cache_read_input_tokens', 0)
 
+def records(path):
+    with path.open(encoding='utf-8', errors='replace') as stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                yield row
+
 def scan(p):
     s = dict(file=p.name, calls=0, human=0, first=0, peak=0, read=0, out=0, startup={}, tools={}, ctx=[],
              inject=collections.Counter(), inject_n=collections.Counter(), inject_reread=collections.Counter(),
@@ -100,14 +112,13 @@ def scan(p):
     uses, pending, seen = {}, [], set()
     first_blob = None
     put = lambda k, v: s['startup'].setdefault(k, v)
-    for line in open(p, errors='replace'):
-        try: d = json.loads(line)
-        except Exception: continue
+    for d in records(p):
         t = d.get('type'); msg = d.get('message') if isinstance(d.get('message'), dict) else {}
         if t == 'assistant':
-            u = msg.get('usage'); mid = msg.get('id') or id(d)
-            if u and mid not in seen:  # one API call is written as several lines; count it once
-                seen.add(mid); tot = usage_total(u)
+            u = msg.get('usage'); mid = msg.get('id')
+            if isinstance(u, dict) and u and (not mid or mid not in seen):
+                if mid: seen.add(mid)
+                tot = usage_total(u)
                 if not s['calls']: s['first'] = tot
                 s['calls'] += 1; s['peak'] = max(s['peak'], tot); s['read'] += tot; s['ctx'].append(tot)
                 s['out'] += u.get('output_tokens', 0)
@@ -162,13 +173,13 @@ def scan(p):
 
 def scan_ctx(p):
     seen, vals = set(), []
-    for line in open(p, errors='replace'):
-        try: d = json.loads(line)
-        except Exception: continue
+    for d in records(p):
         m = d.get('message') if isinstance(d.get('message'), dict) else {}
         u = m.get('usage')
-        if d.get('type') == 'assistant' and u and m.get('id') not in seen:
-            seen.add(m.get('id')); vals.append(usage_total(u))
+        mid = m.get('id')
+        if d.get('type') == 'assistant' and isinstance(u, dict) and u and (not mid or mid not in seen):
+            if mid: seen.add(mid)
+            vals.append(usage_total(u))
     return vals
 
 def guess_ratio(sample):
@@ -183,6 +194,7 @@ def default_dir():
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--dir', help='transcript folder (default: the one for the current directory)')
+    ap.add_argument('--demo', action='store_true', help='use only the bundled synthetic transcript')
     ap.add_argument('--all', action='store_true', help='scan every project under ~/.claude/projects')
     ap.add_argument('--last', type=int, default=40, help='newest N sessions (default 40)')
     ap.add_argument('--days', type=float, help='only sessions touched in the last N days')
@@ -191,18 +203,35 @@ def main(argv=None):
     ap.add_argument('--lang', choices=['en', 'zh'], default=os.environ.get('TOKEN_DOCTOR_LANG', 'en'))
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args(argv); M = T[a.lang]
-    dirs = [Path(a.dir).expanduser()] if a.dir else sorted(p for p in PROJECTS.glob('*') if p.is_dir()) if a.all else [default_dir()]
-    dirs = [d for d in dirs if d and d.is_dir()]
-    if not dirs: sys.exit(M['none'].format(d=a.dir or PROJECTS))
-    cut = time.time() - a.days * 86400 if a.days else 0
-    files = sorted((f for d in dirs for f in d.glob('*.jsonl') if os.path.getmtime(f) >= cut), key=os.path.getmtime, reverse=True)
-    ss = [s for s in (scan(f) for f in files[:a.last * 2]) if s['calls'] >= a.min_calls][:a.last]
+    if a.last < 1 or a.min_calls < 0:
+        ap.error('--last must be positive and --min-calls must be non-negative')
+    if a.demo:
+        if a.dir is not None or a.all or a.days is not None:
+            ap.error('--demo uses a fixed sample and cannot be combined with --dir, --all or --days')
+        dirs, files = [DEMO.parent], [DEMO]
+    else:
+        dirs = [Path(a.dir).expanduser()] if a.dir else sorted(p for p in PROJECTS.glob('*') if p.is_dir()) if a.all else [default_dir()]
+        dirs = [d for d in dirs if d and d.is_dir()]
+        if not dirs: sys.exit(M['none'].format(d=a.dir or PROJECTS))
+        cut = time.time() - a.days * 86400 if a.days else 0
+        files = sorted((f for d in dirs for f in d.glob('*.jsonl') if f.stat().st_mtime >= cut),
+                       key=os.path.getmtime, reverse=True)
+    ss, sub = [], []
+    for file in files:
+        session = scan(file)
+        if session['calls'] < a.min_calls:
+            continue
+        ss.append(session)
+        for child in (file.parent / file.stem / 'subagents').glob('*.jsonl'):
+            values = scan_ctx(child)
+            if values:
+                sub.append(values)
+        if len(ss) == a.last:
+            break
     if not ss: sys.exit(M['none'].format(d=', '.join(map(str, dirs))))
-    sub = [v for s in ss for d in dirs for f in (d / s['file'][:-6] / 'subagents').glob('*.jsonl') for v in [scan_ctx(f)] if v]
-    ratios = sorted(s['ratio'] for s in ss if s['ratio'])
-    R, measured = (ratios[len(ratios) // 2], True) if ratios else (guess_ratio(''.join(s['sample'] for s in ss[:5])), False)
+    ratios = [s['ratio'] for s in ss if s['ratio']]
+    R, measured = (median(ratios), True) if ratios else (guess_ratio(''.join(s['sample'] for s in ss[:5])), False)
     tk = lambda chars: int(chars / R)
-    med = lambda xs: sorted(xs)[len(xs) // 2] if xs else 0
     n = len(ss); calls = sum(s['calls'] for s in ss); human = sum(s['human'] for s in ss)
     st, tools, inj, injn, rer, reread = (collections.Counter() for _ in range(6)); big = []
     for s in ss:
@@ -213,7 +242,7 @@ def main(argv=None):
             if c >= 2: reread[f] += c - 1
     if not measured:
         known = sum(tk(v / n) for v in st.values())
-        rest = med([s['first'] for s in ss]) - known
+        rest = median(s['first'] for s in ss) - known
         if rest > 0: st['builtin'] = int(rest * R * n)
     mainctx = [v for s in ss for v in s['ctx']]; subctx = [v for vs in sub for v in vs]
     over = lambda xs: sum(x > a.threshold for x in xs) / len(xs) if xs else 0
@@ -234,15 +263,21 @@ def main(argv=None):
     if over(subctx) >= 0.2: rx.append((10 ** 11, M['rx_sub'].format(pct=over(subctx), t=a.threshold)))
     rx.sort(key=lambda x: -x[0])
     if a.json:
-        print(json.dumps(dict(sessions=n, calls=calls, chars_per_token=round(R, 2), startup={k: tk(v / n) for k, v in st.items()},
-              first_median=med([s['first'] for s in ss]), peak_median=med([s['peak'] for s in ss]),
+        summary = dict(sessions=n, calls=calls, chars_per_token=round(R, 2), startup={k: tk(v / n) for k, v in st.items()},
+              first_median=median(s['first'] for s in ss), peak_median=median(s['peak'] for s in ss),
               reminders_per_session={k: tk(v / n) for k, v in rer.most_common(10)},
-              prescriptions=[t for _, t in rx], over_threshold=dict(main=over(mainctx), subagents=over(subctx), threshold=a.threshold)),
-              ensure_ascii=False, indent=1)); return
+              prescriptions=[t for _, t in rx], over_threshold=dict(main=over(mainctx), subagents=over(subctx), threshold=a.threshold))
+        if a.demo:
+            summary['source'] = 'synthetic-demo'
+        print(json.dumps(summary, ensure_ascii=False, indent=1))
+        return
     P = print
-    P(M['title'].format(n=n, h=human, c=calls) + '\n')
-    P(M['first'].format(a=med([s['first'] for s in ss]), b=max(s['first'] for s in ss)))
-    P(M['peak'].format(a=med([s['peak'] for s in ss])))
+    if a.demo:
+        P('示範資料（合成對話）\n' if a.lang == 'zh' else 'Demo data (synthetic transcript)\n')
+    P(M['title'].format(n=n, ns='' if n == 1 else 's', h=human, hs='' if human == 1 else 's',
+                        c=calls, cs='' if calls == 1 else 's') + '\n')
+    P(M['first'].format(a=median(s['first'] for s in ss), b=max(s['first'] for s in ss)))
+    P(M['peak'].format(a=median(s['peak'] for s in ss)))
     P(M['total'].format(a=sum(s['read'] for s in ss), b=sum(s['out'] for s in ss)))
     P(M['ratio'].format(r=R, how=M['ratio_m'] if measured else M['ratio_g']) + '\n')
     P(M['rx'] + '\n')

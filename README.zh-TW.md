@@ -6,12 +6,18 @@
 
 只用 Python 標準庫、只讀不改、不連網、不呼叫模型；40 個對話約一秒。
 
-## 怎麼跑
+## 先用範例試一次
 
 ```bash
 git clone https://github.com/Venturo-Agent/token-doctor
-cd 你的專案 && python3 /路徑/token-doctor/scripts/token_doctor.py --lang zh
+python3 token-doctor/scripts/token_doctor.py --demo --lang zh
 ```
+
+範例裡的助理讀了同一本手冊六次。報告會指出 `docs/handbook.md` 多讀了五次。只需 Python，沒有 Claude Code 帳號或對話紀錄也能試。
+
+## 檢查自己的專案
+
+在專案資料夾執行 `python3 /路徑/token-doctor/scripts/token_doctor.py --lang zh`。真實報告會列出檔案路徑，也可能包含提醒片段。回饋範例時，只要分享看到的多讀次數即可。
 
 | 參數 | 意思 |
 | --- | --- |

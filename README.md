@@ -6,12 +6,18 @@
 
 Pure Python standard library. Read-only. No network, no model calls. About one second for 40 sessions.
 
-## Run it
+## Try it on a sample
 
 ```bash
 git clone https://github.com/Venturo-Agent/token-doctor
-cd your-project && python3 /path/to/token-doctor/scripts/token_doctor.py
+python3 token-doctor/scripts/token_doctor.py --demo
 ```
+
+The bundled synthetic session reads `docs/handbook.md` six times. The report flags five extra reads. This command works without a Claude Code account or project history.
+
+## Check your project
+
+From your project folder, run `python3 /path/to/token-doctor/scripts/token_doctor.py`. The report can include local paths and snippets of hook output. For feedback on the demo, share just the extra-read count.
 
 | Option | Meaning |
 | --- | --- |
